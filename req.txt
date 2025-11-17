@@ -1,0 +1,6 @@
+Flask
+speechrecognition
+requests
+python-dotenv
+numpy
+scipy
