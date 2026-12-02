@@ -1,75 +1,51 @@
-import requests
-import json
-import time
-import config
-import logging
+"""Gemini chat client with conversation history support."""
 
-# Define a system prompt for your assistant
+import logging
+from typing import Optional
+import config
+from http_utils import post_json_with_retries
+
+logger = logging.getLogger(__name__)
+
 SYSTEM_PROMPT = (
     "You are a helpful and concise voice assistant. "
     "You are running on an IoT speaker. "
     "Keep your responses short and to the point."
 )
 
-def get_gemini_response(prompt, history):
-    """
-    Gets a chat response from the Gemini API, maintaining context.
-    """
-    
-    # Format the history for the Gemini API
-    api_history = []
-    for item in history:
-        role = "user" if item["role"] == "user" else "model"
-        api_history.append({
-            "role": role,
-            "parts": [{"text": item["text"]}]
-        })
-        
-    # Finally, add the new user prompt
-    api_history.append({
-        "role": "user",
-        "parts": [{"text": prompt}]
-    })
 
-    # --- THIS IS THE FIX ---
-    # The new model supports systemInstruction, so we use it directly.
+def get_gemini_response(prompt: str, history: list[dict[str, str]]) -> Optional[str]:
+    """Get a chat response from the Gemini API while preserving conversation context."""
+    api_history = [
+        {
+            "role": "user" if item["role"] == "user" else "model",
+            "parts": [{"text": item["text"]}],
+        }
+        for item in history
+    ]
+    api_history.append({"role": "user", "parts": [{"text": prompt}]})
+
     payload = {
         "contents": api_history,
-        "systemInstruction": {
-            "parts": [{"text": SYSTEM_PROMPT}]
-        },
+        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "generationConfig": {
             "temperature": 0.7,
             "topP": 1.0,
             "maxOutputTokens": 256,
-        }
+        },
     }
-    
-    headers = {'Content-Type': 'application/json'}
-    
-    max_retries = 3
-    delay = 1
-    for attempt in range(max_retries):
-        try:
-            response = requests.post(config.GEMINI_CHAT_URL, headers=headers, json=payload, timeout=20)
-            
-            if response.status_code == 200:
-                result = response.json()
-                
-                if 'candidates' not in result or not result['candidates']:
-                    logging.warning("Gemini returned no candidates.")
-                    return "Sorry, I'm not sure how to respond to that."
 
-                text = result['candidates'][0]['content']['parts'][0]['text']
-                return text
-            else:
-                logging.error(f"Gemini API Error: {response.status_code} - {response.text}")
-        
-        except requests.exceptions.RequestException as e:
-            logging.error(f"Gemini API request failed: {e}")
-            
-        time.sleep(delay)
-        delay *= 2
-        
-    logging.error("Failed to get response from Gemini after all retries.")
-    return None
+    result = post_json_with_retries(config.GEMINI_CHAT_URL, payload, label="Gemini Chat")
+    if result is None:
+        return None
+
+    candidates = result.get("candidates")
+    if not candidates:
+        logger.warning("Gemini returned no candidates.")
+        return "Sorry, I'm not sure how to respond to that."
+
+    try:
+        return candidates[0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError) as exc:
+        logger.error("Unexpected Gemini response structure: %s", exc)
+        return None
